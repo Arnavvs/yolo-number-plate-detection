@@ -2,3 +2,5 @@ __pycache__/
 .venv/
 .streamlit/secrets.toml
 demo-results/
+
+IURS_YOLO11n_best.onnx

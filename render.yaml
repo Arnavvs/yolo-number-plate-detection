@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: yolo-plate-detection-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: YOLO_API_KEY
+        generateValue: true
