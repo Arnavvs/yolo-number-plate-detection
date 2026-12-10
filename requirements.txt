@@ -2,3 +2,4 @@ ultralytics==8.4.231
 opencv-python==4.11.0.86
 imageio-ffmpeg==0.8.2
 streamlit>=1.37,<2
+lap>=0.5.12,<1

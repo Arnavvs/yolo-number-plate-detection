@@ -3,3 +3,6 @@ numpy>=1.26,<3
 onnxruntime==1.23.2
 pillow>=12,<14
 uvicorn>=0.34,<1
+ultralytics==8.4.231
+opencv-python==4.11.0.86
+lap>=0.5.12,<1

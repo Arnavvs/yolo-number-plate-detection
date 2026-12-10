@@ -1,33 +1,54 @@
 # YOLO11n number plate detector
 
-Run the included `IURS_YOLO11n_best.pt` checkpoint in a Streamlit app. The model detects license plates and returns bounding boxes and confidence scores.
+Run the included `IURS_YOLO11n_best.pt` checkpoint in a Streamlit app. The model detects plates and tracks their IDs across consecutive frames with ByteTrack.
 
 ## Run locally
 
-Use Python 3.12. Clone the repository and run these commands from its root:
+Use Python 3.12. Clone the repository and run these commands from the tracking branch:
 
 ```sh
 git clone https://github.com/Arnavvs/yolo-number-plate-detection.git
 cd yolo-number-plate-detection
+git checkout yolo-inference-api
 python -m pip install -r requirements.txt
 python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
 Open [localhost:8501](http://127.0.0.1:8501), leave **Demo clip** selected, and click **Run detection**. The built-in clip is a two-second synthetic example. You can also upload a video, connect a camera on the machine running the app, or use a video feed reachable from that machine.
 
-**Download frames, video and boxes** exports `annotated.mp4`, one annotated JPEG per processed frame, and `detections.jsonl`. The JSON Lines file contains the frame index, nominal playback time, and each detection’s `[x_min, y_min, x_max, y_max]` coordinates in source-frame pixels and confidence score.
+Tracking samples 8 frames per second by default. You can change the rate,
+limit the number of frames, or uncheck **Track plates across frames** for the
+original per-frame detection mode. A zero frame limit runs until the source
+ends or stops supplying frames.
+
+**Download frames, video and boxes** exports `annotated.mp4`, annotated
+JPEGs, and `detections.jsonl` with source-frame pixel coordinates,
+confidence, and track ID where available. Tracking runs also export
+`best_plates/plate_<id>.jpg` and `best_plates/tracks.json`.
+Each plate crop comes from the original sampled frame, without the overlay.
+Selection uses detection confidence (50%), normalized Laplacian sharpness
+(35%), and source crop size (15%). The four most recent candidate crops are
+kept during processing. The export retains one JPEG per track. Large crops
+are fitted within 768 × 384 without upscaling.
+
+The unique track count is per stream. A detection can keep its ID after a
+short miss, within ByteTrack’s configured 15-processed-frame buffer.
+Long occlusion, re-entry and difficult crossings may produce a new ID or
+an ID switch. The application does not read plate characters.
 
 ## Test from the command line
 
 ```sh
-python detector.py samples/plate-demo.mp4 --output demo-results
+python detector.py samples/plate-demo.mp4 --sample-fps 8 --output demo-results
 ```
 
-The output directory must be new. CPU inference works with the included checkpoint.
+The output directory must be new. CPU inference works with the included
+checkpoint. Pass `--detect-only` for the original per-frame CLI.
+Run the regression tests with `python -m unittest discover -s tests`.
 
 ## Streamlit Community Cloud
 
-Use `main` as the branch, `app.py` as the entry point, and Python 3.12. The repository includes Python and Linux dependency files. The demo clip and video uploads work without access to a local camera.
+Use `yolo-inference-api` as the branch, `app.py` as the entry point, and Python 3.12 for the tracking UI. The repository includes Python and Linux dependency files. The demo clip and video uploads work without access to a local camera.
 
 ## Detection API
 
@@ -56,6 +77,44 @@ Use the optional `confidence` query parameter to change the default of 0.25.
 The service accepts images up to 4 MiB and 4,194,304 pixels. When inference is
 busy, it returns HTTP 429 so live callers can drop stale frames. The service
 processes frames in memory and exposes its API schema at `/docs`.
+
+## Hosted tracking
+
+Open the Render service root for video upload or browser camera tracking.
+Enter the existing `YOLO_API_KEY`. The browser submits sampled JPEGs and
+shows the latest analyzed frame with boxes and IDs. Click a best-crop image to
+download it. The original `POST /v1/detect` remains available for integrations
+that need independent detections.
+
+Send `X-API-Key` on every tracking request.
+
+| Endpoint | Input or result |
+| --- | --- |
+| `POST /v1/tracking/sessions` | JSON `{"sample_fps":8}`. Returns a session ID. |
+| `POST /v1/tracking/sessions/{id}/frames?frame_index=0` | Raw JPEG/PNG by the same rules as `/v1/detect`. Returns current boxes with `track_id`, unique-track count, and any updated best crops. |
+| `POST /v1/tracking/sessions/{id}/finish` | Finalizes the session and returns the summary for all detected tracks. |
+| `GET /v1/tracking/sessions/{id}` | Returns track observations and the metadata for each best crop. |
+| `GET /v1/tracking/sessions/{id}/crops/{track_id}` | Returns JPEG bytes suitable for a downstream API. |
+| `DELETE /v1/tracking/sessions/{id}` | Releases the session and temporary crops. |
+
+Send ordered frames with a zero-based, consecutive `frame_index`. Optional
+`seconds` supplies the source timestamp. A retry of the most recently
+accepted frame index returns the cached result. For a `429`, retry the
+same index. A separate ByteTrack instance persists for each session.
+The tracker sees low-confidence boxes and empty frames so it can reconnect
+short misses. No OCR or NE2.0 request is performed.
+
+Render uses the same service setup, health route, key, and Docker entry point.
+This API runs explicitly as one worker with one inference in flight. It
+retains up to three sessions and 500 tracks per session, with 20-minute idle
+expiry. Session state and JPEGs in temporary storage are lost when the
+service restarts or spins down. Download crops before relying on retention.
+Sampling is a target. The free instance can process fewer frames per
+second than requested, especially for a live source.
+
+To roll out the change on the existing service, merge into
+`yolo-inference-api` and trigger **Manual Deploy → Deploy latest commit**.
+No new secret is required.
 
 ## Model and license
 

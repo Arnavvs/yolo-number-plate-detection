@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YOLO11n Plate Tracker</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101721; color: #edf4fa; font: 16px system-ui, sans-serif; }
+  main { width: min(1100px, 94%); margin: 2rem auto; }
+  form, .metrics { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin: 1rem 0; }
+  label { display: grid; gap: .4rem; }
+  input, select, button { color: inherit; background: #223044; border: 1px solid #516881; border-radius: 5px; padding: .55rem; font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  canvas { display: block; width: 100%; max-height: 60vh; object-fit: contain; background: #070c13; border-radius: 6px; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: .7rem; }
+  figure { margin: 0; padding: .7rem; border: 1px solid #516881; border-radius: 5px; }
+  img { display: block; width: 100%; height: 78px; object-fit: contain; }
+  a { color: #9ed4ff; }
+  #status { min-height: 1.5em; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>YOLO11n Plate Tracker</h1>
+  <form id="controls">
+    <label>API key<input id="key" type="password" autocomplete="off" required></label>
+    <label>Source<select id="source"><option value="file">Video file</option><option value="camera">Live camera</option></select></label>
+    <label id="file-label">Video<input id="file" type="file" accept="video/*" required></label>
+    <label>Sample FPS<input id="fps" type="number" min="1" max="30" value="8" required></label>
+    <button type="submit" id="start">Start tracking</button>
+    <button type="button" id="stop" disabled>Stop</button>
+  </form>
+  <p id="status" role="status">Choose a video or live camera to start.</p>
+  <div class="metrics"><span>Unique tracks <strong id="count">0</strong></span><span>Processed frames <strong id="frames">0</strong></span></div>
+  <video id="video" muted playsinline hidden></video>
+  <canvas id="preview" width="640" height="360" aria-label="Latest analyzed frame with tracking boxes"></canvas>
+  <h2>Best plate per track</h2>
+  <div class="gallery" id="gallery"></div>
+  <p><a href="/docs">API documentation</a></p>
+</main>
+<script>
+const element = id => document.getElementById(id);
+const video = element('video');
+const preview = element('preview');
+const source = element('source');
+const file = element('file');
+const start = element('start');
+const stop = element('stop');
+const status = element('status');
+const cards = new Map();
+const capture = document.createElement('canvas');
+let active = null;
+let previous = null;
+
+source.addEventListener('change', () => {
+    file.required = source.value === 'file';
+    element('file-label').hidden = !file.required;
+});
+
+function waitForVideoEvent(name) {
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            clearTimeout(timer);
+            video.removeEventListener(name, ready);
+            video.removeEventListener('error', failed);
+        };
+        const ready = () => { cleanup(); resolve(); };
+        const failed = () => { cleanup(); reject(new Error('Could not read the video frame.')); };
+        const timer = setTimeout(failed, 12000);
+        video.addEventListener(name, ready);
+        video.addEventListener('error', failed);
+    });
+}
+
+async function api(run, path, options = {}) {
+    const response = await fetch(path, {
+        ...options,
+        signal: AbortSignal.timeout(95000),
+        headers: { ...options.headers, 'X-API-Key': run.key },
+    });
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        const error = new Error(typeof body.detail === 'string' ? body.detail : `Request failed (HTTP ${response.status}).`);
+        error.status = response.status;
+        throw error;
+    }
+    return response;
+}
+
+function clearCards() {
+    for (const card of cards.values()) {
+        if (card.url) URL.revokeObjectURL(card.url);
+    }
+    cards.clear();
+    element('gallery').replaceChildren();
+}
+
+async function updateCrop(run, entry) {
+    const id = entry.track_id;
+    let card = cards.get(id);
+    if (!card) {
+        const figure = document.createElement('figure');
+        const link = document.createElement('a');
+        const image = document.createElement('img');
+        image.alt = `Plate crop for track ${id}`;
+        link.download = entry.best.filename;
+        link.append(image);
+        const caption = document.createElement('figcaption');
+        figure.append(link, caption);
+        element('gallery').append(figure);
+        card = { link, image, caption, version: -1, url: null };
+        cards.set(id, card);
+    }
+    const version = entry.best.frame_index;
+    if (version <= card.version) return;
+    const response = await api(run, `${run.path}/crops/${id}`);
+    const bytes = await response.blob();
+    if (active !== run || version <= card.version) return;
+    if (card.url) URL.revokeObjectURL(card.url);
+    card.url = URL.createObjectURL(bytes);
+    card.image.src = card.link.href = card.url;
+    card.version = version;
+    card.caption.textContent = `ID ${id} · ${Math.round(entry.best.confidence * 100)}% confidence`;
+}
+
+function renderFrame(result) {
+    preview.width = capture.width;
+    preview.height = capture.height;
+    const ctx = preview.getContext('2d');
+    ctx.drawImage(capture, 0, 0);
+    ctx.strokeStyle = ctx.fillStyle = '#65ffd2';
+    ctx.lineWidth = 2;
+    ctx.font = 'bold 14px system-ui';
+    for (const box of result.boxes) {
+        const [x1, y1, x2, y2] = box.xyxy;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.fillText(`ID ${box.track_id} · ${Math.round(box.confidence * 100)}%`, x1, Math.max(15, y1 - 5));
+    }
+    element('count').textContent = result.unique_tracks;
+    element('frames').textContent = result.frame_index + 1;
+}
+
+async function processFrames(run) {
+    let index = 0;
+    let lastTime = -1;
+    let lastSample = -Infinity;
+    while (!run.stopping && !video.ended && !run.stream?.getVideoTracks().some(track => track.readyState === 'ended')) {
+        let seconds = video.currentTime;
+        if (run.mode === 'file') {
+            seconds = index / run.fps;
+            if (seconds >= video.duration) break;
+            if (Math.abs(video.currentTime - seconds) > 0.0001) {
+                const seeked = waitForVideoEvent('seeked');
+                video.currentTime = seconds;
+                await seeked;
+            }
+        } else {
+            const next = lastSample + 1000 / run.fps;
+            const now = performance.now();
+            if (now < next || seconds <= lastTime) {
+                await new Promise(resolve => setTimeout(resolve, Math.max(12, next - now)));
+                continue;
+            }
+            lastSample = now;
+            lastTime = seconds;
+        }
+        if (run.stopping) break;
+        const scale = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
+        capture.width = Math.max(1, Math.round(video.videoWidth * scale));
+        capture.height = Math.max(1, Math.round(video.videoHeight * scale));
+        capture.getContext('2d').drawImage(video, 0, 0, capture.width, capture.height);
+        const jpeg = await new Promise(resolve => capture.toBlob(resolve, 'image/jpeg', 0.93));
+        if (!jpeg) throw new Error('Could not capture a JPEG.');
+        if (run.stopping) break;
+        const options = { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg };
+        const path = `${run.path}/frames?frame_index=${index}&seconds=${seconds}`;
+        let response;
+        while (!response && !run.stopping) {
+            try {
+                response = await api(run, path, options);
+            } catch (error) {
+                if (error.status !== 429) throw error;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+        }
+        if (!response) break;
+        const result = await response.json();
+        renderFrame(result);
+        for (const entry of result.updated_best) {
+            await updateCrop(run, entry).catch(() => {}); // final summary retries failed thumbnails
+        }
+        index++;
+    }
+}
+
+element('controls').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (active) return;
+    const run = { key: element('key').value.trim(), mode: source.value, fps: Number(element('fps').value) };
+    active = run;
+    start.disabled = true;
+    stop.disabled = false;
+    clearCards();
+    element('count').textContent = 0;
+    element('frames').textContent = 0;
+    preview.getContext('2d').clearRect(0, 0, preview.width, preview.height);
+    status.textContent = 'Opening video source…';
+    let failed = false;
+    try {
+        if (run.mode === 'file') {
+            run.url = URL.createObjectURL(file.files[0]);
+            const loaded = waitForVideoEvent('loadeddata');
+            video.src = run.url;
+            await loaded;
+            if (!Number.isFinite(video.duration)) throw new Error('This video does not expose a seekable duration.');
+        } else {
+            run.stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+            video.srcObject = run.stream;
+            await video.play();
+        }
+        if (run.stopping) return;
+        status.textContent = 'Starting tracking session…';
+        if (previous) await api(previous, previous.path, { method: 'DELETE' }).catch(() => {});
+        const response = await api(run, '/v1/tracking/sessions', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sample_fps: run.fps }),
+        });
+        run.path = `/v1/tracking/sessions/${(await response.json()).session_id}`;
+        previous = run;
+        status.textContent = 'Tracking plates…';
+        await processFrames(run);
+    } catch (error) {
+        failed = true;
+        status.textContent = error.message;
+    } finally {
+        video.pause();
+        run.stream?.getTracks().forEach(track => track.stop());
+        video.srcObject = null;
+        video.removeAttribute('src');
+        video.load();
+        if (run.url) URL.revokeObjectURL(run.url);
+        if (run.path) {
+            try {
+                const response = await api(run, `${run.path}/finish`, { method: 'POST' });
+                const summary = await response.json();
+                element('count').textContent = summary.unique_tracks;
+                for (const entry of summary.tracks) {
+                    await updateCrop(run, entry);
+                }
+                if (!failed) status.textContent = 'Tracking finished. Click a crop to download it.';
+            } catch (error) {
+                if (!failed) status.textContent = error.message;
+            }
+        } else if (!failed) {
+            status.textContent = 'Tracking stopped.';
+        }
+        active = null;
+        start.disabled = false;
+        stop.disabled = true;
+    }
+});
+
+stop.addEventListener('click', () => {
+    if (active) {
+        active.stopping = true;
+        stop.disabled = true;
+        status.textContent = 'Finishing the current frame…';
+    }
+});
+</script>
+</body>
+</html>
