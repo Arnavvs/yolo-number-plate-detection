@@ -34,10 +34,10 @@
     <button type="button" id="stop" disabled>Stop</button>
   </form>
   <p id="status" role="status">Choose a video or live camera to start.</p>
-  <div class="metrics"><span>Unique tracks <strong id="count">0</strong></span><span>Processed frames <strong id="frames">0</strong></span></div>
+  <div class="metrics"><span>Processed frames <strong id="frames">0</strong></span></div>
   <video id="video" muted playsinline hidden></video>
-  <canvas id="preview" width="640" height="360" aria-label="Latest analyzed frame with tracking boxes"></canvas>
-  <h2>Best plate per track</h2>
+  <canvas id="preview" width="640" height="360" aria-label="Latest analyzed frame with plate boxes"></canvas>
+  <h2>Number plate crops</h2>
   <div class="gallery" id="gallery"></div>
   <p><a href="/docs">API documentation</a></p>
 </main>
@@ -105,13 +105,12 @@ async function updateCrop(run, entry) {
         const figure = document.createElement('figure');
         const link = document.createElement('a');
         const image = document.createElement('img');
-        image.alt = `Plate crop for track ${id}`;
-        link.download = entry.best.filename;
+        image.alt = 'Number plate crop';
+        link.download = 'number-plate.jpg';
         link.append(image);
-        const caption = document.createElement('figcaption');
-        figure.append(link, caption);
+        figure.append(link);
         element('gallery').append(figure);
-        card = { link, image, caption, version: -1, url: null };
+        card = { link, image, version: -1, url: null };
         cards.set(id, card);
     }
     const version = entry.best.frame_index;
@@ -123,7 +122,6 @@ async function updateCrop(run, entry) {
     card.url = URL.createObjectURL(bytes);
     card.image.src = card.link.href = card.url;
     card.version = version;
-    card.caption.textContent = `ID ${id} · ${Math.round(entry.best.confidence * 100)}% confidence`;
 }
 
 function renderFrame(result) {
@@ -131,15 +129,12 @@ function renderFrame(result) {
     preview.height = capture.height;
     const ctx = preview.getContext('2d');
     ctx.drawImage(capture, 0, 0);
-    ctx.strokeStyle = ctx.fillStyle = '#65ffd2';
+    ctx.strokeStyle = '#65ffd2';
     ctx.lineWidth = 2;
-    ctx.font = 'bold 14px system-ui';
     for (const box of result.boxes) {
         const [x1, y1, x2, y2] = box.xyxy;
         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-        ctx.fillText(`ID ${box.track_id} · ${Math.round(box.confidence * 100)}%`, x1, Math.max(15, y1 - 5));
     }
-    element('count').textContent = result.unique_tracks;
     element('frames').textContent = result.frame_index + 1;
 }
 
@@ -204,7 +199,6 @@ element('controls').addEventListener('submit', async event => {
     start.disabled = true;
     stop.disabled = false;
     clearCards();
-    element('count').textContent = 0;
     element('frames').textContent = 0;
     preview.getContext('2d').clearRect(0, 0, preview.width, preview.height);
     status.textContent = 'Opening video source…';
@@ -246,7 +240,6 @@ element('controls').addEventListener('submit', async event => {
             try {
                 const response = await api(run, `${run.path}/finish`, { method: 'POST' });
                 const summary = await response.json();
-                element('count').textContent = summary.unique_tracks;
                 for (const entry of summary.tracks) {
                     await updateCrop(run, entry);
                 }
