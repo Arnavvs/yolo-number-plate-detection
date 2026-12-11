@@ -17,6 +17,7 @@
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: .7rem; }
   figure { margin: 0; padding: .7rem; border: 1px solid #516881; border-radius: 5px; }
   img { display: block; width: 100%; height: 78px; object-fit: contain; }
+  figcaption { margin-top: .4rem; color: #c3d0dd; font-size: .85rem; text-align: center; }
   a { color: #9ed4ff; }
   #status { min-height: 1.5em; }
   [hidden] { display: none; }
@@ -108,9 +109,10 @@ async function updateCrop(run, entry) {
         image.alt = 'Number plate crop';
         link.download = 'number-plate.jpg';
         link.append(image);
-        figure.append(link);
+        const caption = document.createElement('figcaption');
+        figure.append(link, caption);
         element('gallery').append(figure);
-        card = { link, image, version: -1, url: null };
+        card = { link, image, caption, version: -1, url: null };
         cards.set(id, card);
     }
     const version = entry.best.frame_index;
@@ -121,6 +123,7 @@ async function updateCrop(run, entry) {
     if (card.url) URL.revokeObjectURL(card.url);
     card.url = URL.createObjectURL(bytes);
     card.image.src = card.link.href = card.url;
+    card.caption.textContent = `Confidence ${Math.round(entry.best.confidence * 100)}%`;
     card.version = version;
 }
 
