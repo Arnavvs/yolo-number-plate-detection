@@ -123,7 +123,7 @@ async function updateCrop(run, entry) {
     if (card.url) URL.revokeObjectURL(card.url);
     card.url = URL.createObjectURL(bytes);
     card.image.src = card.link.href = card.url;
-    card.caption.textContent = `Confidence ${Math.round(entry.best.confidence * 100)}%`;
+    card.caption.textContent = entry.best.confidence.toFixed(2);
     card.version = version;
 }
 
