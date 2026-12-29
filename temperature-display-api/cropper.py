@@ -98,13 +98,51 @@ def find_display(original, reference, display_box, min_score=0.75):
     return box, score
 
 
-def crop_png(image):
-    box, _ = find_display(image, REFERENCE, DISPLAY_BOX)
+def display_crop(image, *, max_match_width=None):
+    match_image = image
+    if max_match_width and image.width > max_match_width:
+        height = round(image.height * max_match_width / image.width)
+        if height >= 240:
+            match_image = image.resize((max_match_width, height), Image.Resampling.LANCZOS)
+
+    box, _ = find_display(match_image, REFERENCE, DISPLAY_BOX)
     if box is None:
         return None
-    display = image.crop(box)
+    if match_image is not image:
+        sx = image.width / match_image.width
+        sy = image.height / match_image.height
+        x1, y1, x2, y2 = box
+        box = (round(x1 * sx), round(y1 * sy), round(x2 * sx), round(y2 * sy))
+    return image.crop(box)
+
+
+def display_quality(display):
+    # Score the digit area at source resolution and exclude the bezel.
+    gray = np.asarray(display.convert("L"))
+    height, width = gray.shape
+    digits = gray[round(height * 0.13):round(height * 0.57),
+                  round(width * 0.10):round(width * 0.95)]
+    if digits.size == 0:
+        return None
+
+    clipped = np.mean((digits <= 12) | (digits >= 244))
+    low, high = np.percentile(digits, [7, 93])
+    contrast = high - low
+    smooth = cv2.GaussianBlur(digits, (3, 3), 0.55)
+    sharpness = np.percentile(np.abs(cv2.Laplacian(smooth, cv2.CV_32F)), 90)
+    if clipped >= 0.45 or contrast < 16 or sharpness < 4:
+        return None
+    return float(contrast * np.sqrt(sharpness) * (1 - clipped))
+
+
+def encode_crop_png(display):
     size = (display.width * UPSCALE_FACTOR, display.height * UPSCALE_FACTOR)
     upscaled = display.resize(size, Image.Resampling.LANCZOS)
     output = BytesIO()
     upscaled.save(output, format="PNG", compress_level=3)
     return output.getvalue()
+
+
+def crop_png(image):
+    display = display_crop(image)
+    return None if display is None else encode_crop_png(display)
